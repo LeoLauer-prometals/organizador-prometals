@@ -656,7 +656,7 @@ function rotinaItens(){
     out.push({ item: i, score, motivos });
   };
   for (const i of S.data.dia || []) if (!i.feito && (!i.quando || i.quando <= T) && !vencidoRec(i, T)) add(i, "dia");
-  for (const i of S.data.lembretes || []) if (!i.feito && (!i.quando || i.quando <= limite)) add(i, "lembretes");
+  if (rotIncluiLembretes()) for (const i of S.data.lembretes || []) if (!i.feito && (!i.quando || i.quando <= limite)) add(i, "lembretes");
   for (const i of S.data.terceiros || []) if (!i.feito && !copiados.has(i.id)) add(i, "terceiros");
   return out.sort((a, b) => b.score - a.score || byCreated(a.item, b.item));
 }
@@ -796,6 +796,7 @@ function renderAgenda(lista){
   const grade = el("div", "agenda");
   for (let h = ini; h <= fim; h++){
     const row = el("div", "ag-row" + (h === agoraH ? " is-now" : "") + (h < agoraH ? " is-past" : ""));
+    row.dataset.h = h;
     const lab = el("span", "ag-hora", pad(h) + "h00");
     if (h === agoraH) lab.append(el("small", null, "agora"));
     const slot = el("div", "ag-slot");
@@ -806,6 +807,98 @@ function renderAgenda(lista){
   }
   box.replaceChildren(el("h3", "rot-title", "Agenda de hoje"), grade);
 }
+/* Lembretes na Rotina: escolha do usuário (padrão: não incluir) */
+function rotIncluiLembretes(){ return storeGet("org.rotLembretes") === "1"; }
+$("#rot-lembretes").checked = rotIncluiLembretes();
+$("#rot-lembretes").addEventListener("change", (e) => {
+  storeSet("org.rotLembretes", e.target.checked ? "1" : "0");
+  S.sug = null; renderRotina();
+});
+
+/* Arrastar cards entre horários na Rotina */
+function rotPointerDown(e, li, x){
+  if (e.button !== 0 || S.rdrag || S.ed || x.item.feito) return;
+  const onGrip = !!e.target.closest(".rot-grip");
+  if (e.pointerType !== "mouse" && !onGrip) return;
+  S.rdrag = { x, li, id: e.pointerId, x0: e.clientX, y0: e.clientY, active: false, ghost: null, alvo: null };
+  window.addEventListener("pointermove", rotMove, { passive: false });
+  window.addEventListener("pointerup", rotUp);
+  window.addEventListener("pointercancel", rotCancel);
+}
+function rotAlvo(cx, cy){
+  const hit = document.elementFromPoint(cx, cy);
+  if (!hit) return null;
+  const row = hit.closest(".ag-row");
+  if (row){
+    const r = row.getBoundingClientRect(), meia = (cy - r.top) > r.height / 2;
+    return { row, hora: `${pad(Number(row.dataset.h))}:${meia ? "30" : "00"}` };
+  }
+  if (hit.closest("#rot-groups")) return { semHora: true, el: $("#rot-groups") };
+  return null;
+}
+function rotMove(e){
+  const d = S.rdrag; if (!d || e.pointerId !== d.id) return;
+  if (!d.active){
+    if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 6) return;
+    d.active = true; S.hold = true;
+    const r = d.li.getBoundingClientRect();
+    d.offX = e.clientX - r.left; d.offY = e.clientY - r.top;
+    const g = d.li.cloneNode(true); g.classList.add("rot-ghost"); g.style.width = r.width + "px"; g.setAttribute("aria-hidden", "true");
+    document.body.append(g); d.ghost = g;
+    d.li.classList.add("is-lifted"); html.classList.add("is-dragging");
+  }
+  e.preventDefault();
+  // rola a página quando o card chega perto da borda
+  if (e.clientY > innerHeight - 70) scrollBy(0, 22); else if (e.clientY < 90) scrollBy(0, -22);
+  d.ghost.style.transform = `translate(${e.clientX - d.offX}px, ${e.clientY - d.offY}px)`;
+  d.ghost.style.visibility = "hidden";
+  const alvo = rotAlvo(e.clientX, e.clientY);
+  d.ghost.style.visibility = "";
+  document.querySelectorAll(".ag-row.drop-hover,#rot-groups.drop-hover").forEach(n => n.classList.remove("drop-hover"));
+  document.querySelectorAll(".ag-drop-hint").forEach(n => n.remove());
+  d.alvo = alvo;
+  if (alvo && alvo.row){
+    alvo.row.classList.add("drop-hover");
+    alvo.row.querySelector(".ag-slot").append(el("span", "ag-drop-hint", "Soltar às " + fmtHora(alvo.hora)));
+  } else if (alvo && alvo.semHora) alvo.el.classList.add("drop-hover");
+}
+function rotUp(e){ if (S.rdrag && e.pointerId === S.rdrag.id) rotFim(true); }
+function rotCancel(e){ if (S.rdrag && e.pointerId === S.rdrag.id) rotFim(false); }
+function rotFim(commit){
+  const d = S.rdrag; if (!d) return;
+  S.rdrag = null;
+  window.removeEventListener("pointermove", rotMove, { passive: false });
+  window.removeEventListener("pointerup", rotUp);
+  window.removeEventListener("pointercancel", rotCancel);
+  if (!d.active) return;
+  d.ghost.remove(); d.li.classList.remove("is-lifted"); html.classList.remove("is-dragging");
+  document.querySelectorAll(".ag-drop-hint").forEach(n => n.remove());
+  document.querySelectorAll(".drop-hover").forEach(n => n.classList.remove("drop-hover"));
+  S.suppressClick = true; setTimeout(() => { S.suppressClick = false; }, 80);
+  S.hold = false; flushDirty();
+  if (!commit || !d.alvo) return;
+  const i = d.x.item;
+  // Sugestão ainda não aplicada: só muda a sugestão
+  if (d.x.sug && S.sug){
+    const sg = S.sug.itens.find(s => s.key === i.key);
+    if (d.alvo.row && sg){ sg.hora = d.alvo.hora; renderRotina(); }
+    else if (d.alvo.semHora){ S.sug.itens = S.sug.itens.filter(s => s.key !== i.key); renderRotina(); }
+    return;
+  }
+  if (d.alvo.row){
+    if (i.hora === d.alvo.hora && i.quando === S.today) return;
+    const antes = { hora: i.hora || null, quando: i.quando || null };
+    write(() => patchItem(i, { hora: d.alvo.hora, quando: S.today })).then(ok => {
+      if (ok) toast(`"${i.texto}" agora às ${fmtHora(d.alvo.hora)}.`, { label: "Desfazer", run: () => write(() => patchItem(i, antes)) });
+    });
+  } else if (d.alvo.semHora && i.hora){
+    const antes = { hora: i.hora };
+    write(() => patchItem(i, { hora: null })).then(ok => {
+      if (ok) toast(`"${i.texto}" ficou sem horário.`, { label: "Desfazer", run: () => write(() => patchItem(i, antes)) });
+    });
+  }
+}
+
 function rotItem(x, n){
   const i = x.item;
   const li = el("li", "rot-item" + (i.prioridade === "alta" && !i.feito ? " is-alta" : "") + (n == null ? " sem-num" : "") + (i.feito ? " is-done" : "") + (x.sug ? " is-sug" : ""));
@@ -819,9 +912,16 @@ function rotItem(x, n){
   x.motivos.forEach(m => meta.append(chipEl(m)));
   body.append(meta);
   if (plainText(i.notas).trim()) body.append(el("span", "rot-notes", plainText(i.notas).trim().split("\n")[0]));
-  body.addEventListener("click", () => openEditor(i.key));
+  body.addEventListener("click", () => { if (!S.suppressClick) openEditor(i.key); });
   if (n != null) li.append(el("span", "rot-num", String(n)));
   li.append(body);
+  if (!i.feito){
+    const g = el("button", "grip rot-grip"); g.type = "button";
+    g.title = "Arraste para outro horário"; g.setAttribute("aria-label", "Mudar horário");
+    g.innerHTML = ICON.grip;
+    li.append(g);
+    li.addEventListener("pointerdown", (e) => rotPointerDown(e, li, x));
+  }
   return li;
 }
 
@@ -1379,6 +1479,7 @@ $("#ed-confirm-ok").addEventListener("click", async () => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape"){
     if (S.drag){ endDrag(false); return; }
+    if (S.rdrag){ rotFim(false); return; }
     if (S.ed){ e.preventDefault(); closeEditor(); return; }
   }
   if (e.key === "Tab" && S.ed){
