@@ -400,7 +400,7 @@ function cardEl(i){
     g.addEventListener("click", () => { if (!S.suppressClick) openEditor(i.key); });
     top.append(g);
   }
-  if ((i.tab === "lembretes" || i.tab === "dia") && !i.feito && (i.tab === "lembretes" || S.pins.has(i.id))){
+  if ((i.tab === "lembretes" || i.tab === "dia") && !i.feito && !(i.tab === "dia" && S.diaDate < S.today)){
     const on = S.pins.has(i.id);
     const pb = el("button", "pin-btn" + (on ? " is-on" : ""));
     pb.type = "button"; pb.title = on ? "Tirar da tela" : "Fixar na tela (janela flutuante)";
@@ -1845,14 +1845,14 @@ async function abrirPip(){
   try {
     const w = await documentPictureInPicture.requestWindow({ width: 320, height: 380 });
     S.pip = w;
-    w.document.title = "Lembretes · Prometals";
+    w.document.title = "Na tela · Prometals";
     const st = w.document.createElement("style"); st.textContent = PIP_CSS; w.document.head.append(st);
     const ic = w.document.createElement("link"); ic.rel = "icon"; ic.href = new URL("icon.svg", location.href).href; w.document.head.append(ic);
     w.addEventListener("pagehide", () => { if (S.pip === w){ S.pip = null; renderPip(); } });
     renderPip();
   } catch (e){
     console.warn(e);
-    toast("Não deu para abrir a janela flutuante. Clique em “Lembretes na tela” no topo para tentar de novo.");
+    toast("Não deu para abrir a janela flutuante. Clique em “Fixados na tela” no topo para tentar de novo.");
   }
 }
 function quandoPip(i){
@@ -1880,11 +1880,11 @@ function renderPip(){
   const vis = pinItens().filter(i => !i.feito).sort((a, b) => (a.quando || "9").localeCompare(b.quando || "9") || (a.hora || "99").localeCompare(b.hora || "99") || byPrio(a, b));
   const head = d.createElement("header");
   const im = d.createElement("img"); im.src = new URL("icon.svg", location.href).href; im.alt = "";
-  const hb = d.createElement("b"); hb.textContent = "Lembretes";
+  const hb = d.createElement("b"); hb.textContent = "Fixados na tela";
   const hs = d.createElement("span"); hs.textContent = vis.length ? String(vis.length) : "";
   head.append(im, hb, hs);
   const nodes = [head];
-  if (!vis.length){ const p = d.createElement("p"); p.textContent = "Nenhum lembrete fixado. Use o botão de tela nos cards para fixar."; nodes.push(p); }
+  if (!vis.length){ const p = d.createElement("p"); p.textContent = "Nada fixado. Use o botão de tela nos cards de Lembretes ou Demandas do dia."; nodes.push(p); }
   else {
     const ul = d.createElement("ul");
     for (const i of vis){
