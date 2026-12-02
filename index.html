@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Organizador de Demandas · Prometals</title>
+<meta name="theme-color" content="#0f1720">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -61,7 +66,7 @@
 <!-- App -->
 <div class="app shell" id="app" hidden>
   <aside class="side">
-    <div class="brand"><b>PROMETALS</b><span>Organizador de demandas</span></div>
+    <div class="brand"><img class="brand-ico" src="icon.svg" alt="" width="34" height="34"><div class="brand-txt"><b>PROMETALS</b><span>Organizador de demandas</span></div></div>
     <nav class="tabs" role="tablist" aria-label="Menu" aria-orientation="vertical">
       <p class="side-sec">Demandas</p>
       <button class="tab" role="tab" id="tab-rotina" data-tab="rotina" aria-controls="panel-rotina" aria-selected="false" tabindex="-1">
@@ -81,12 +86,13 @@
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="14" height="12.5" rx="2"/><path d="M3 8.5h14M7 2.8v3.4M13 2.8v3.4"/></svg><span class="full">Calendário</span>
       </button>
     </nav>
-    <div class="side-foot">v2.0</div>
+    <div class="side-foot">v2.1</div>
   </aside>
 
   <div class="main">
     <header class="topbar">
       <nav class="crumb" aria-label="Você está em"><span>Início</span><span class="crumb-sep">/</span><b id="crumb">Rotina</b></nav>
+      <button class="pip-btn" type="button" id="btn-pip" hidden title="Abrir a janela flutuante com os lembretes fixados"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="11" rx="1.8"/><rect x="10" y="9" width="5.5" height="3.8" rx=".8" fill="currentColor" stroke="none"/><path d="M7 17.5h6"/></svg><span>Lembretes na tela</span><b id="pip-count">0</b></button>
       <div class="user">
         <span class="avatar-lg" id="user-av" aria-hidden="true"></span>
         <span class="user-txt"><b id="user-name"></b><small id="user-mail"></small></span>
@@ -169,6 +175,11 @@
             <label class="rep-field">Até <input class="field" type="date" id="rep-fim"> <small>(opcional)</small></label>
           </div>
         </form>
+        <div class="pre-anexo" id="pre-lembretes">
+          <label class="pre-btn" for="file-lembretes" title="Anexar arquivos ou imagens (também dá para colar com Ctrl+V)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.5-6.5a2.3 2.3 0 013.3 3.3l-6.4 6.4a1.2 1.2 0 01-1.7-1.7l5.7-5.7"/></svg><span>Anexar</span></label>
+          <input type="file" id="file-lembretes" multiple hidden>
+          <div class="pre-list" id="pre-list-lembretes"></div>
+        </div>
         <p class="empty" id="empty-lembretes">Carregando…</p>
         <div class="grid" id="list-lembretes"></div>
         <details class="done" id="done-lembretes" hidden>
@@ -203,6 +214,11 @@
           <input class="field" type="time" id="hora-dia" title="Horário (opcional)">
           <button class="btn" type="submit">Criar card</button>
         </form>
+        <div class="pre-anexo" id="pre-dia">
+          <label class="pre-btn" for="file-dia" title="Anexar arquivos ou imagens (também dá para colar com Ctrl+V)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.5-6.5a2.3 2.3 0 013.3 3.3l-6.4 6.4a1.2 1.2 0 01-1.7-1.7l5.7-5.7"/></svg><span>Anexar</span></label>
+          <input type="file" id="file-dia" multiple hidden>
+          <div class="pre-list" id="pre-list-dia"></div>
+        </div>
         <p class="empty" id="empty-dia">Carregando…</p>
         <div class="grid" id="list-dia"></div>
         <details class="done" id="done-dia" hidden>
@@ -236,6 +252,11 @@
             <input class="field a-h" type="time" id="hora-enviar" title="Prazo: horário (opcional)">
             <button class="btn a-b" type="submit">Enviar</button>
           </form>
+          <div class="pre-anexo" id="pre-enviar">
+            <label class="pre-btn" for="file-enviar" title="Anexar arquivos ou imagens (também dá para colar com Ctrl+V)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.5-6.5a2.3 2.3 0 013.3 3.3l-6.4 6.4a1.2 1.2 0 01-1.7-1.7l5.7-5.7"/></svg><span>Anexar</span></label>
+            <input type="file" id="file-enviar" multiple hidden>
+            <div class="pre-list" id="pre-list-enviar"></div>
+          </div>
         </div>
 
         <h3 class="secao">Pedidos para mim</h3>
@@ -354,9 +375,20 @@
         </div>
         <div class="anexos" id="ed-anexos"></div>
       </div>
+      <section class="ed-conversa" id="ed-conversa" hidden>
+        <span class="ed-notes-label">Conversa <span id="conv-count"></span></span>
+        <div class="conv-list" id="conv-list" aria-live="polite"></div>
+        <p class="conv-off" id="conv-off" hidden>A conversa ainda não foi ativada no Supabase. Rode o arquivo atualizacao-6-comentarios.sql no SQL Editor do Supabase.</p>
+        <form class="conv-form" id="conv-form" autocomplete="off">
+          <label class="sr" for="conv-in">Responder</label>
+          <textarea class="field" id="conv-in" rows="1" maxlength="5000" placeholder="Responder…"></textarea>
+          <button class="btn" type="submit" title="Enviar (Ctrl+Enter)">Enviar</button>
+        </form>
+      </section>
     </div>
     <div class="ed-foot">
       <div class="ed-move" id="ed-move"></div>
+      <button class="move-btn pin-ed" type="button" id="ed-pin" hidden>Fixar na tela</button>
       <button class="link-btn danger-btn" type="button" id="ed-delete">Excluir card</button>
       <div class="ed-confirm" id="ed-confirm" role="alertdialog" aria-labelledby="ed-confirm-txt" hidden>
         <span id="ed-confirm-txt">Excluir este card?</span>

@@ -30,7 +30,9 @@ const S = {
   pending: 0, today: localISO(),
   hold: false, dirty: new Set(), drag: null, suppressClick: false, ed: null,
   cal: { y: now0.getFullYear(), m: now0.getMonth(), sel: localISO() },
-  diaDate: localISO(), channel: null, reloadTimer: null
+  diaDate: localISO(), channel: null, reloadTimer: null,
+  pins: new Set((() => { try { return JSON.parse(storeGet("org.pins") || "[]"); } catch { return []; } })()),
+  pip: null, pre: { lembretes: [], dia: [], enviar: [] }
 };
 
 function storeGet(k){ try { return localStorage.getItem(k); } catch { return null; } }
@@ -131,6 +133,33 @@ async function loadPedidos(){
   S.data.enviados = rows.filter(r => r.de === id).map(r => rowToPedido(r, "enviados"));
   const unknown = rows.some(r => !S.perfis[r.de] || !S.perfis[r.para]);
   if (unknown) await loadPerfis();
+  await loadComentarios();
+}
+/* ---------- conversa dos pedidos ---------- */
+S.coment = {}; S.comentOff = false;
+async function loadComentarios(){
+  const { data, error } = await sb.from("pedido_comentarios").select("id,pedido,autor,texto,criado_em").order("criado_em");
+  if (error){ S.coment = {}; S.comentOff = true; return; }
+  S.comentOff = false;
+  const m = {};
+  for (const r of data || []) (m[r.pedido] || (m[r.pedido] = [])).push({ id: r.id, autor: r.autor, texto: r.texto || "", em: r.criado_em });
+  S.coment = m;
+}
+function comentsDe(id){ return S.coment[id] || []; }
+function lidosMap(){ try { return JSON.parse(storeGet("org.lidos") || "{}") || {}; } catch { return {}; } }
+function marcarLido(id){
+  const cs = comentsDe(id); if (!cs.length) return;
+  const m = lidosMap(); m[id] = cs[cs.length - 1].em; storeSet("org.lidos", JSON.stringify(m));
+}
+function temNovaResposta(i){
+  const cs = comentsDe(i.id); if (!cs.length) return false;
+  const ult = cs[cs.length - 1]; if (ult.autor === (S.me && S.me.id)) return false;
+  const lido = lidosMap()[i.id];
+  return !lido || ult.em > lido;
+}
+function novoId(){
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
 }
 /* ---------- demandas recorrentes ---------- */
 S.recs = []; S.recsOff = false;
@@ -258,6 +287,7 @@ function hideToast(){ const t = $("#toast"); t.classList.remove("show"); toastHi
 /* ---------- elementos ---------- */
 const ICON = {
   check: '<svg viewBox="0 0 16 16" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>',
+  pin: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="11" rx="1.8"/><rect x="10" y="9" width="5.5" height="3.8" rx=".8" fill="currentColor" stroke="none"/><path d="M7 17.5h6"/></svg>',
   grip: '<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="7" cy="5" r="1.5"/><circle cx="13" cy="5" r="1.5"/><circle cx="7" cy="10" r="1.5"/><circle cx="13" cy="10" r="1.5"/><circle cx="7" cy="15" r="1.5"/><circle cx="13" cy="15" r="1.5"/></svg>'
 };
 const AV_CORES = ["#20527c", "#4b2d73", "#1d5a3d", "#704010", "#5b1d1d", "#a17a10"];
@@ -370,10 +400,37 @@ function cardEl(i){
     g.addEventListener("click", () => { if (!S.suppressClick) openEditor(i.key); });
     top.append(g);
   }
+  if ((i.tab === "lembretes" || i.tab === "dia") && !i.feito && (i.tab === "lembretes" || S.pins.has(i.id))){
+    const on = S.pins.has(i.id);
+    const pb = el("button", "pin-btn" + (on ? " is-on" : ""));
+    pb.type = "button"; pb.title = on ? "Tirar da tela" : "Fixar na tela (janela flutuante)";
+    pb.setAttribute("aria-label", pb.title); pb.setAttribute("aria-pressed", String(on));
+    pb.innerHTML = ICON.pin;
+    pb.addEventListener("click", (e) => { e.stopPropagation(); alternarPin(i); });
+    pb.addEventListener("pointerdown", (e) => e.stopPropagation());
+    top.append(pb);
+  }
   const pt = plainText(i.notas).trim(), hasNotes = !!pt;
-  art.append(open, top, el("p", "card-notes" + (hasNotes ? "" : " is-empty"), hasNotes ? pt : "Sem anotações."));
-
   const isP = isPedidoTab(i.tab);
+  if (!isP) art.append(open, top, el("p", "card-notes" + (hasNotes ? "" : " is-empty"), hasNotes ? pt : "Sem anotações."));
+  else {
+    art.classList.add("is-pedido");
+    const msg = el("div", "card-msg");
+    msg.append(el("span", "card-lbl", i.tab === "terceiros" ? "Mensagem de " + nomeDe(i.de).split(" ")[0] : "Sua mensagem"),
+      el("p", "card-notes" + (hasNotes ? "" : " is-empty"), hasNotes ? pt : "Sem detalhes."));
+    art.append(open, top, msg);
+    const cs = comentsDe(i.id);
+    if (cs.length){
+      const ult = cs[cs.length - 1], nova = temNovaResposta(i);
+      const conv = el("div", "card-conv" + (nova ? " is-new" : ""));
+      const lbl = el("span", "card-lbl", `Conversa · ${cs.length} ${cs.length === 1 ? "resposta" : "respostas"}`);
+      if (nova) lbl.append(el("em", "card-new", "nova"));
+      const last = el("p", "card-last");
+      last.append(el("b", null, (ult.autor === S.me.id ? "Você" : nomeDe(ult.autor).split(" ")[0]) + ": "), document.createTextNode(ult.texto));
+      conv.append(lbl, last);
+      art.append(conv);
+    }
+  }
   const chips = isP ? chipsPedido(i) : chipsSimple(i);
   const foot = el("div", "card-foot");
   if (!i.feito) foot.append(prioEl(i.prioridade));
@@ -933,7 +990,7 @@ function render(tab){
   else if (tab === "rotina") renderRotina();
   else renderCal();
 }
-function renderAll(){ TABS.forEach(render); }
+function renderAll(){ TABS.forEach(render); renderPip(); }
 function flushDirty(){ const d = [...S.dirty]; S.dirty.clear(); d.forEach(render); }
 
 /* ---------- ações ---------- */
@@ -1083,11 +1140,26 @@ function openEditor(key){
   setEdSaved("");
   refreshEditorMeta();
   $("#ed-anexos").replaceChildren(); renderAnexos();
+  modoPedido(i);
   ED.modal.hidden = false; html.classList.add("modal-open");
   autosize(ED.title);
-  if (window.matchMedia("(hover: hover)").matches){
+  if (i.tab === "terceiros") $("#editor").focus();
+  else if (window.matchMedia("(hover: hover)").matches){
     ED.notes.focus(); caretAoFim(ED.notes);
   } else $("#editor").focus();
+}
+function modoPedido(i){
+  const isP = isPedidoTab(i.tab), leitura = i.tab === "terceiros";
+  $("#ed-notes-label").textContent = !isP ? "Anotações" : leitura ? "Mensagem de " + nomeDe(i.de) : "Mensagem do pedido";
+  ED.notes.contentEditable = leitura ? "false" : "true";
+  ED.notes.classList.toggle("is-readonly", leitura);
+  if (leitura) ED.notes.dataset.placeholder = "Sem detalhes na mensagem.";
+  else if (isP) ED.notes.dataset.placeholder = "Detalhes do pedido: valores, contatos, prazos…";
+  $("#fmt-bar").hidden = leitura;
+  $("#ed-conversa").hidden = !isP;
+  $("#ed-pin").hidden = !(i.tab === "lembretes" || i.tab === "dia");
+  atualizarPinBtn();
+  if (isP){ $("#conv-in").value = ""; renderConversa(); }
 }
 function refreshEditorMeta(){
   const ed = S.ed; if (!ed) return;
@@ -1130,8 +1202,9 @@ function moveBtn(tab, run){
 }
 function readPatch(item){
   const patch = {};
-  const notas = serializeNotes();
-  if (notas.length <= 20000) patch.notas = notas;
+  const notas = item.tab === "terceiros" ? null : serializeNotes();
+  if (notas === null) {}
+  else if (notas.length <= 20000) patch.notas = notas;
   else toast("A anotação ficou longa demais para salvar. Divida em outro card ou use um anexo.");
   if (canEditTitle(item)){ const t = ED.title.value.replace(/\s+/g, " ").trim().slice(0, 280); if (t) patch.texto = t; }
   return patch;
@@ -1157,6 +1230,7 @@ async function closeEditor(opts = {}){
   const ed = S.ed; if (!ed) return null;
   if (!opts.discard) await saveEditor(ed); else clearTimeout(ed.timer);
   S.ed = null;
+  if (isPedidoTab(ed.item.tab)){ marcarLido(ed.item.id); render("terceiros"); }
   ED.modal.hidden = true; html.classList.remove("modal-open");
   const back = document.querySelector(`.card[data-key="${CSS.escape(ed.key)}"] .card-open`) || (ed.ret && document.contains(ed.ret) ? ed.ret : null);
   if (back) back.focus({ preventScroll: true });
@@ -1169,6 +1243,8 @@ function syncEditor(){
   const mudou = JSON.stringify(ed.item.anexos || []) !== JSON.stringify(ni.anexos || []);
   ed.item = ni; refreshEditorMeta();
   if (mudou) renderAnexos();
+  if (isPedidoTab(ni.tab)) renderConversa();
+  atualizarPinBtn();
 }
 ED.title.addEventListener("input", () => { autosize(ED.title); markDirty(); });
 ED.title.addEventListener("keydown", (e) => { if (e.key === "Enter"){ e.preventDefault(); ED.notes.focus(); } });
@@ -1556,16 +1632,20 @@ function resetRep(){
 bindForm("#form-dia", "#in-dia", () => {
   const horaEl = $("#hora-dia"), hora = lerHora(horaEl);
   const prioridade = readPrio("dia"), quando = S.diaDate > S.today ? S.diaDate : (hora ? S.today : null);
-  return { save: (texto) => q(sb.from("cards").insert({ aba: "dia", texto, quando, hora, prioridade })), after: () => { resetPrio("dia"); horaEl.value = ""; } };
+  const id = novoId();
+  return { save: (texto) => q(sb.from("cards").insert({ id, aba: "dia", texto, quando, hora, prioridade })),
+    after: () => { resetPrio("dia"); horaEl.value = ""; enviarPreAnexos("dia", "cards", id); } };
 });
 bindForm("#form-lembretes", "#in-lembretes", () => {
   const prioridade = readPrio("lembretes"), rep = $("#rep-dia").value;
   if (rep === "nao"){
     const dateEl = $("#date-lembretes"), horaEl = $("#hora-lembretes"), hora = lerHora(horaEl);
     const quando = isDay(dateEl.value) ? dateEl.value : (hora ? S.today : null);
-    return { save: (texto) => q(sb.from("cards").insert({ aba: "lembretes", texto, quando, hora, prioridade })),
-      after: () => { dateEl.value = ""; horaEl.value = ""; resetPrio("lembretes"); } };
+    const id = novoId();
+    return { save: (texto) => q(sb.from("cards").insert({ id, aba: "lembretes", texto, quando, hora, prioridade })),
+      after: () => { dateEl.value = ""; horaEl.value = ""; resetPrio("lembretes"); enviarPreAnexos("lembretes", "cards", id); } };
   }
+  if (S.pre.lembretes.length){ toast("Lembretes que se repetem não guardam anexos. Tire os arquivos ou escolha “Não repete”."); return null; }
   if (S.recsOff){ toast("As demandas recorrentes ainda não foram ativadas no Supabase. Rode o arquivo atualizacao-2-recorrentes.sql (veja o README)."); return null; }
   const inicio = isDay($("#rep-inicio").value) ? $("#rep-inicio").value : S.today;
   const hora = lerHora($("#hora-lembretes"));
@@ -1590,12 +1670,243 @@ bindForm("#form-enviar", "#in-enviar", () => {
   const dateEl = $("#date-enviar"), horaEl = $("#hora-enviar"), hora = lerHora(horaEl);
   const quando = isDay(dateEl.value) ? dateEl.value : (hora ? S.today : null);
   notesEl.value = "";
+  const id = novoId();
   return {
-    save: (texto) => q(sb.from("pedidos").insert(quando || hora ? { para, texto, notas, prioridade, quando, hora } : { para, texto, notas, prioridade })),
-    after: () => { resetPrio("enviar"); dateEl.value = ""; horaEl.value = ""; toast(`Demanda enviada para ${nomeDe(para)}.`); },
+    save: (texto) => q(sb.from("pedidos").insert(quando || hora ? { id, para, texto, notas, prioridade, quando, hora } : { id, para, texto, notas, prioridade })),
+    after: async () => { resetPrio("enviar"); dateEl.value = ""; horaEl.value = ""; toast(`Demanda enviada para ${nomeDe(para)}.`); enviarPreAnexos("enviar", "pedidos", id); },
     restore: () => { if (!notesEl.value) notesEl.value = notas; }
   };
 });
+/* ---------- anexos já na criação ---------- */
+function preAdd(k, files){
+  for (const f of files){
+    if (f.size > MAX_MB * 1048576){ toast(`"${f.name}" passa de ${MAX_MB} MB e não foi anexado.`); continue; }
+    if (S.pre[k].length >= 10){ toast("Até 10 arquivos por vez."); break; }
+    S.pre[k].push(f);
+  }
+  renderPre(k);
+}
+function renderPre(k){
+  const list = $("#pre-list-" + k), fs = S.pre[k];
+  list.replaceChildren(...fs.map((f, idx) => {
+    const c = el("span", "pre-chip");
+    c.append(el("span", "anexo-ico", extOf(f.name || (f.type || "").replace("image/", "img."))), el("span", "pre-nome", f.name || "imagem colada"), el("span", "pre-size", fmtSize(f.size)));
+    const x = el("button", "pre-del"); x.type = "button"; x.setAttribute("aria-label", "Tirar " + (f.name || "arquivo"));
+    x.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg>';
+    x.addEventListener("click", () => { S.pre[k].splice(idx, 1); renderPre(k); });
+    c.append(x);
+    return c;
+  }));
+  $("#pre-" + k).classList.toggle("has-files", fs.length > 0);
+}
+function nomeArquivo(f){
+  const tipo = f.type || "application/octet-stream";
+  return f.name && f.name !== "image.png" ? f.name : (tipo.startsWith("image/") ? `imagem-${new Date().toLocaleString("pt-BR").replace(/[/:, ]+/g, "-")}.${(tipo.split("/")[1] || "png").replace("jpeg", "jpg")}` : (f.name || "arquivo"));
+}
+async function enviarPreAnexos(k, tabela, id){
+  const files = S.pre[k].splice(0); renderPre(k);
+  if (!files.length) return;
+  const pasta = (tabela === "pedidos" ? "pedidos/" : "cards/") + id, anexos = [];
+  const ok = await write(async () => {
+    for (const f of files){
+      const tipo = f.type || "application/octet-stream", nome = nomeArquivo(f);
+      const path = `${pasta}/${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${seguro(nome)}`;
+      const up = await sb.storage.from(BUCKET).upload(path, f, { contentType: tipo, upsert: false });
+      if (up.error) throw up.error;
+      anexos.push({ path, nome, tipo, tamanho: f.size, em: new Date().toISOString() });
+    }
+  });
+  if (anexos.length){
+    const salvo = await write(() => q(sb.from(tabela).update({ anexos }).eq("id", id)));
+    if (!salvo) toast("O card foi criado, mas os anexos não foram salvos. Abra o card e anexe de novo.");
+  } else if (!ok) toast("O card foi criado, mas os anexos não foram enviados. Abra o card e anexe de novo.");
+}
+for (const k of ["lembretes", "dia", "enviar"]){
+  const inp = $("#file-" + k), form = $("#form-" + k), box = $("#pre-" + k);
+  inp.addEventListener("change", (e) => { const fs = [...e.target.files]; e.target.value = ""; preAdd(k, fs); });
+  form.addEventListener("paste", (e) => {
+    const fs = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (fs.length){ e.preventDefault(); preAdd(k, fs); }
+  });
+  for (const zona of [form, box]){
+    zona.addEventListener("dragover", (e) => { if (!S.drag && e.dataTransfer && [...e.dataTransfer.types].includes("Files")){ e.preventDefault(); form.classList.add("is-drop"); } });
+    zona.addEventListener("dragleave", (e) => { if (!zona.contains(e.relatedTarget)) form.classList.remove("is-drop"); });
+    zona.addEventListener("drop", (e) => {
+      form.classList.remove("is-drop");
+      const fs = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+      if (fs.length){ e.preventDefault(); preAdd(k, fs); }
+    });
+  }
+}
+window.addEventListener("dragover", (e) => { if (!S.ed && e.dataTransfer && [...e.dataTransfer.types].includes("Files") && e.target.closest && e.target.closest(".add,.pre-anexo")) e.preventDefault(); });
+
+/* ---------- conversa (pedidos) ---------- */
+function renderConversa(){
+  const ed = S.ed; if (!ed || !isPedidoTab(ed.item.tab)) return;
+  const i = ed.item, box = $("#conv-list"), cs = comentsDe(i.id);
+  const off = S.comentOff;
+  $("#conv-off").hidden = !off;
+  $("#conv-form").hidden = off;
+  $("#conv-count").textContent = cs.length ? `(${cs.length})` : "";
+  const outro = i.tab === "terceiros" ? i.de : i.para;
+  $("#conv-in").placeholder = i.tab === "terceiros" ? `Responder para ${nomeDe(i.de).split(" ")[0]}…` : `Escrever para ${nomeDe(i.para).split(" ")[0]}…`;
+  const fimAntes = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  if (!cs.length && !off) box.replaceChildren(el("p", "conv-empty", `Nenhuma resposta ainda. O que for escrito aqui aparece para você e para ${nomeDe(outro).split(" ")[0]}.`));
+  else box.replaceChildren(...cs.map(c => {
+    const meu = c.autor === S.me.id;
+    const m = el("div", "msg" + (meu ? " is-me" : ""));
+    const head = el("div", "msg-head");
+    head.append(el("b", null, meu ? "Você" : nomeDe(c.autor)), el("span", null, when(c.em)));
+    if (meu){
+      const x = el("button", "msg-del"); x.type = "button"; x.title = "Apagar mensagem"; x.setAttribute("aria-label", "Apagar mensagem");
+      x.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg>';
+      x.addEventListener("click", () => apagarComentario(i, c));
+      head.append(x);
+    }
+    m.append(head, el("p", "msg-txt", c.texto));
+    return m;
+  }));
+  if (fimAntes || box.dataset.pedido !== i.id) box.scrollTop = box.scrollHeight;
+  box.dataset.pedido = i.id;
+  marcarLido(i.id);
+}
+async function enviarComentario(){
+  const ed = S.ed; if (!ed) return;
+  const inp = $("#conv-in"), texto = inp.value.trim().slice(0, 5000);
+  if (!texto){ inp.focus(); return; }
+  const i = ed.item, id = novoId();
+  inp.value = ""; autosize(inp);
+  const ok = await write(() => q(sb.from("pedido_comentarios").insert({ id, pedido: i.id, texto })));
+  if (ok){
+    (S.coment[i.id] || (S.coment[i.id] = [])).push({ id, autor: S.me.id, texto, em: new Date().toISOString() });
+    renderConversa(); render("terceiros");
+  } else if (!inp.value){ inp.value = texto; autosize(inp); }
+  inp.focus();
+}
+async function apagarComentario(i, c){
+  if (!confirmarApagar(c.id)) return;
+  const ok = await write(() => q(sb.from("pedido_comentarios").delete().eq("id", c.id)));
+  if (ok){ S.coment[i.id] = comentsDe(i.id).filter(x => x.id !== c.id); renderConversa(); render("terceiros"); }
+}
+let apagarPend = null, apagarTimer = null;
+function confirmarApagar(id){
+  if (apagarPend === id){ apagarPend = null; clearTimeout(apagarTimer); return true; }
+  apagarPend = id; clearTimeout(apagarTimer); apagarTimer = setTimeout(() => { apagarPend = null; }, 4000);
+  toast("Clique no × de novo para apagar a mensagem.");
+  return false;
+}
+$("#conv-form").addEventListener("submit", (e) => { e.preventDefault(); enviarComentario(); });
+$("#conv-in").addEventListener("input", (e) => autosize(e.target));
+$("#conv-in").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)){ e.preventDefault(); enviarComentario(); } });
+
+/* ---------- lembretes fixados na tela (janela flutuante) ---------- */
+const PIP_OK = "documentPictureInPicture" in window;
+function salvarPins(){ storeSet("org.pins", JSON.stringify([...S.pins])); }
+function pinItens(){
+  const todos = [...(S.data.lembretes || []), ...(S.data.dia || [])];
+  return [...S.pins].map(id => todos.find(c => c.id === id)).filter(Boolean);
+}
+function alternarPin(i){
+  if (S.pins.has(i.id)){ S.pins.delete(i.id); salvarPins(); renderAll(); atualizarPinBtn(); return; }
+  S.pins.add(i.id); salvarPins(); renderAll(); atualizarPinBtn();
+  if (!PIP_OK){ toast("Este navegador não abre a janela flutuante. Use o Microsoft Edge ou o Google Chrome no computador."); return; }
+  if (!S.pip) abrirPip();
+}
+function atualizarPinBtn(){
+  const b = $("#ed-pin"), ed = S.ed;
+  if (!ed) return;
+  const on = S.pins.has(ed.item.id);
+  b.textContent = on ? "Tirar da tela" : "Fixar na tela";
+  b.classList.toggle("is-on", on);
+  b.disabled = ed.item.feito && !on;
+}
+$("#ed-pin").addEventListener("click", () => { const ed = S.ed; if (ed) alternarPin(ed.item); });
+$("#btn-pip").addEventListener("click", () => {
+  if (!PIP_OK){ toast("Este navegador não abre a janela flutuante. Use o Microsoft Edge ou o Google Chrome no computador."); return; }
+  if (S.pip){ try { S.pip.focus(); } catch {} return; }
+  abrirPip();
+});
+const PIP_CSS = `
+*{box-sizing:border-box}html,body{margin:0;background:#0f1720;color:#e6edf3;font:13px/1.35 "Segoe UI",Arial,sans-serif}
+header{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid #243244;background:#172230;position:sticky;top:0}
+header img{width:18px;height:18px}header b{font-size:12px;letter-spacing:1px;text-transform:uppercase;flex:1}header span{color:#8b98a8;font-size:11px}
+ul{list-style:none;margin:0;padding:8px;display:grid;gap:6px}
+li{display:flex;align-items:flex-start;gap:8px;padding:8px 8px 8px 10px;background:#172230;border:1px solid #243244;border-left:3px solid #8b98a8;border-radius:8px}
+li.p-alta{border-left-color:#e5484d}li.p-media{border-left-color:#f07a1f}li.p-baixa{border-left-color:#3b9ae1}
+li.is-late{animation:pulsa 1.6s ease-in-out infinite}
+@keyframes pulsa{50%{background:#3a1f22;border-color:#e5484d}}
+.t{flex:1;min-width:0;background:none;border:0;color:inherit;text-align:left;font:inherit;padding:0;cursor:pointer}
+.t b{display:block;font-weight:600;word-break:break-word}.t b:hover{color:#f7a35c}
+.t small{display:inline-block;margin-top:3px;font-size:11px;color:#8b98a8}.t small.late{color:#ff8b8e;font-weight:600}.t small.soon{color:#f7a35c}
+.b{flex:none;width:26px;height:26px;border-radius:6px;border:1px solid #2c3d52;background:#0f1720;color:#c9d4df;cursor:pointer;display:grid;place-items:center;padding:0}
+.b:hover{border-color:#f07a1f;color:#fff}.b.ok:hover{background:#1f7a46;border-color:#1f7a46}.b svg{width:14px;height:14px}
+p{margin:18px 14px;color:#8b98a8;text-align:center}`;
+async function abrirPip(){
+  try {
+    const w = await documentPictureInPicture.requestWindow({ width: 320, height: 380 });
+    S.pip = w;
+    w.document.title = "Lembretes · Prometals";
+    const st = w.document.createElement("style"); st.textContent = PIP_CSS; w.document.head.append(st);
+    const ic = w.document.createElement("link"); ic.rel = "icon"; ic.href = new URL("icon.svg", location.href).href; w.document.head.append(ic);
+    w.addEventListener("pagehide", () => { if (S.pip === w){ S.pip = null; renderPip(); } });
+    renderPip();
+  } catch (e){
+    console.warn(e);
+    toast("Não deu para abrir a janela flutuante. Clique em “Lembretes na tela” no topo para tentar de novo.");
+  }
+}
+function quandoPip(i){
+  const passou = !i.feito && i.quando && (i.quando < S.today || (i.quando === S.today && i.hora && i.hora <= horaAgora()));
+  let t = "";
+  if (i.quando === S.today) t = i.hora ? "hoje · " + fmtHora(i.hora) : "hoje";
+  else if (i.quando) t = fmtShort(i.quando) + (i.hora ? " · " + fmtHora(i.hora) : "");
+  else if (i.hora) t = fmtHora(i.hora);
+  return { t, passou };
+}
+function renderPip(){
+  const itens = S.me ? pinItens() : [];
+  // limpa fixados que não existem mais (depois que os dados chegaram)
+  if (S.data.lembretes && S.data.dia){
+    const vivos = new Set([...S.data.lembretes, ...S.data.dia].filter(c => !c.feito).map(c => c.id));
+    let mudou = false;
+    for (const id of [...S.pins]) if (!vivos.has(id)){ S.pins.delete(id); mudou = true; }
+    if (mudou) salvarPins();
+  }
+  const b = $("#btn-pip"), n = S.pins.size;
+  b.hidden = n === 0; b.classList.toggle("is-open", !!S.pip);
+  $("#pip-count").textContent = n;
+  const w = S.pip; if (!w) return;
+  const d = w.document, body = d.body;
+  const vis = pinItens().filter(i => !i.feito).sort((a, b) => (a.quando || "9").localeCompare(b.quando || "9") || (a.hora || "99").localeCompare(b.hora || "99") || byPrio(a, b));
+  const head = d.createElement("header");
+  const im = d.createElement("img"); im.src = new URL("icon.svg", location.href).href; im.alt = "";
+  const hb = d.createElement("b"); hb.textContent = "Lembretes";
+  const hs = d.createElement("span"); hs.textContent = vis.length ? String(vis.length) : "";
+  head.append(im, hb, hs);
+  const nodes = [head];
+  if (!vis.length){ const p = d.createElement("p"); p.textContent = "Nenhum lembrete fixado. Use o botão de tela nos cards para fixar."; nodes.push(p); }
+  else {
+    const ul = d.createElement("ul");
+    for (const i of vis){
+      const { t, passou } = quandoPip(i);
+      const li = d.createElement("li"); li.className = "p-" + i.prioridade + (passou ? " is-late" : "");
+      const tb = d.createElement("button"); tb.className = "t"; tb.title = "Abrir no organizador";
+      const tt = d.createElement("b"); tt.textContent = i.texto || "Sem título"; tb.append(tt);
+      if (t){ const sm = d.createElement("small"); sm.textContent = (passou ? "⚠ " : "") + t; sm.className = passou ? "late" : i.quando === S.today ? "soon" : ""; tb.append(sm); }
+      tb.addEventListener("click", () => { try { window.focus(); } catch {} activate(i.tab); openEditor(i.key); });
+      const ok = d.createElement("button"); ok.className = "b ok"; ok.title = "Marcar como feito";
+      ok.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+      ok.addEventListener("click", async () => { const live = findItem(i.key); if (live){ S.pins.delete(i.id); salvarPins(); await toggleItem(live); renderAll(); } });
+      const x = d.createElement("button"); x.className = "b"; x.title = "Tirar da tela";
+      x.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg>';
+      x.addEventListener("click", () => { S.pins.delete(i.id); salvarPins(); renderAll(); atualizarPinBtn(); });
+      li.append(tb, ok, x); ul.append(li);
+    }
+    nodes.push(ul);
+  }
+  body.replaceChildren(...nodes);
+}
+
 function fillParaSelect(){
   const sel = $("#para-enviar"), cur = sel.value;
   const opts = Object.values(S.perfis).filter(p => S.me && p.id !== S.me.id)
@@ -1645,6 +1956,7 @@ function subscribe(){
     .on("postgres_changes", { event: "*", schema: "public", table: "pedidos", filter: `para=eq.${id}` }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "pedidos", filter: `de=eq.${id}` }, scheduleReload)
     .on("postgres_changes", { event: "*", schema: "public", table: "recorrencias", filter: `dono=eq.${id}` }, scheduleReload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "pedido_comentarios" }, scheduleReload)
     .subscribe((status) => {
       if (status === "SUBSCRIBED") setSync(S.pending ? "saving" : "ok");
       else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") setSync("off");
@@ -1772,6 +2084,7 @@ function boot(){
 setInterval(() => {
   const t = localISO();
   if (S.me && S.active === "rotina" && !S.ed && !S.drag) renderRotina();
+  if (S.me) renderPip();
   if (t !== S.today){ if (S.diaDate === S.today) S.diaDate = t; S.today = t; setToday(); renderAll(); if (S.me) scheduleReload(); }
 }, 60000);
 
