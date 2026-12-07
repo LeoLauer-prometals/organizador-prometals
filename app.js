@@ -149,7 +149,7 @@ function comentsDe(id){ return S.coment[id] || []; }
 function lidosMap(){ try { return JSON.parse(storeGet("org.lidos") || "{}") || {}; } catch { return {}; } }
 function marcarLido(id){
   const cs = comentsDe(id); if (!cs.length) return;
-  const m = lidosMap(); m[id] = cs[cs.length - 1].em; storeSet("org.lidos", JSON.stringify(m));
+  const m = lidosMap(); m[id] = cs[cs.length - 1].em; storeSet("org.lidos", JSON.stringify(m)); atualizarNaoLidas();
 }
 function temNovaResposta(i){
   const cs = comentsDe(i.id); if (!cs.length) return false;
@@ -228,6 +228,7 @@ async function reloadAll(){
     await gerarRecorrencias();
     marcarSync();
     renderAll(); syncEditor();
+    verificarNovidades();
     $("#banner").hidden = true;
   } catch (e){
     console.warn(e);
@@ -1906,6 +1907,102 @@ function renderPip(){
   }
   body.replaceChildren(...nodes);
 }
+
+/* ---------- avisos de mensagens novas (notificação do navegador) ---------- */
+const AV = { pronto: false, coments: new Set(), pedidos: new Set(), titulo: document.title };
+const NOTIF_OK = "Notification" in window;
+function avisosLigados(){ return NOTIF_OK && Notification.permission === "granted" && storeGet("org.avisos") !== "off"; }
+function pedidoPorId(id){ return (S.data.terceiros || []).find(p => p.id === id) || (S.data.enviados || []).find(p => p.id === id) || null; }
+function verificarNovidades(){
+  if (!S.me || !S.data.terceiros) return;
+  const novos = [];
+  for (const [pid, cs] of Object.entries(S.coment)) for (const c of cs){
+    if (AV.coments.has(c.id)) continue;
+    AV.coments.add(c.id);
+    if (AV.pronto && c.autor !== S.me.id) novos.push({ tipo: "msg", c, p: pedidoPorId(pid) });
+  }
+  for (const p of S.data.terceiros){
+    if (AV.pedidos.has(p.id)) continue;
+    AV.pedidos.add(p.id);
+    if (AV.pronto && !p.feito) novos.push({ tipo: "pedido", p });
+  }
+  AV.pronto = true;
+  atualizarNaoLidas();
+  for (const n of novos.slice(-3)){
+    if (!n.p) continue;
+    const aberto = S.ed && S.ed.item.id === n.p.id && !document.hidden;
+    if (aberto) continue;
+    if (n.tipo === "msg") avisar(`${nomeDe(n.c.autor)} respondeu`, `“${n.p.texto}”: ${n.c.texto}`, n.p, "msg-" + n.c.id);
+    else avisar(`Nova demanda de ${nomeDe(n.p.de)}`, n.p.texto, n.p, "ped-" + n.p.id);
+  }
+}
+function abrirPedido(p){
+  const vivo = pedidoPorId(p.id) || p;
+  try { window.focus(); } catch {}
+  activate("terceiros"); openEditor(vivo.key);
+}
+function avisar(titulo, corpo, p, tag){
+  bip();
+  if (document.hidden && avisosLigados()){
+    try {
+      const n = new Notification(titulo, { body: corpo.slice(0, 180), icon: "icon-192.png", badge: "favicon-32.png", tag });
+      n.onclick = () => { n.close(); abrirPedido(p); };
+      return;
+    } catch (e){ console.warn(e); }
+  }
+  toast(titulo + ": " + (corpo.length > 90 ? corpo.slice(0, 88) + "…" : corpo), { label: "Abrir", run: () => abrirPedido(p) });
+}
+function bip(){
+  if (storeGet("org.avisos") === "off") return;
+  try {
+    const ctx = bip.ctx || (bip.ctx = new (window.AudioContext || window.webkitAudioContext)());
+    if (ctx.state === "suspended") ctx.resume();
+    const t = ctx.currentTime;
+    [[880, 0], [1320, 0.12]].forEach(([f, d]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.12, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.25);
+      o.connect(g); g.connect(ctx.destination); o.start(t + d); o.stop(t + d + 0.3);
+    });
+  } catch {}
+}
+function atualizarNaoLidas(){
+  const pend = [...(S.data.terceiros || []), ...(S.data.enviados || [])].filter(temNovaResposta);
+  const n = pend.length, tab = $("#tab-terceiros");
+  let b = tab.querySelector(".tab-chat");
+  if (!b){ b = el("span", "tab-chat"); b.setAttribute("aria-hidden", "true"); tab.append(b); }
+  b.hidden = !n; b.textContent = n;
+  b.title = n ? `${n} ${n === 1 ? "conversa com resposta nova" : "conversas com resposta nova"}` : "";
+  document.title = (n ? `(${n}) ` : "") + AV.titulo;
+}
+function renderBtnAvisos(){
+  const b = $("#btn-avisos");
+  if (!NOTIF_OK){ b.hidden = true; return; }
+  b.hidden = false;
+  const perm = Notification.permission, on = avisosLigados();
+  b.classList.toggle("is-on", on);
+  b.classList.toggle("is-off", !on);
+  b.title = on ? "Avisos ligados: você recebe uma notificação quando chegar demanda ou resposta nova. Clique para desligar."
+    : perm === "denied" ? "As notificações estão bloqueadas neste navegador. Clique no cadeado ao lado do endereço do site e permita “Notificações”."
+    : "Ativar avisos de demandas e respostas novas";
+  b.setAttribute("aria-label", b.title);
+  b.setAttribute("aria-pressed", String(on));
+  $("#btn-avisos-txt").textContent = on ? "" : "Ativar avisos";
+}
+$("#btn-avisos").addEventListener("click", async () => {
+  if (!NOTIF_OK) return;
+  bip.ctx || bip(); // libera o som depois de um clique
+  if (avisosLigados()){ storeSet("org.avisos", "off"); renderBtnAvisos(); toast("Avisos desligados."); return; }
+  if (Notification.permission === "denied"){ toast("As notificações estão bloqueadas. Clique no cadeado ao lado do endereço do site e permita “Notificações”."); return; }
+  let perm = Notification.permission;
+  if (perm === "default"){ try { perm = await Notification.requestPermission(); } catch { perm = Notification.permission; } }
+  if (perm === "granted"){
+    storeSet("org.avisos", "on"); renderBtnAvisos();
+    toast("Avisos ligados. Deixe o organizador aberto numa aba (pode ficar minimizado) para receber as notificações.");
+  } else { renderBtnAvisos(); toast("Sem permissão para notificações. Você ainda verá os avisos aqui dentro do site."); }
+});
+document.addEventListener("pointerdown", () => { if (!bip.ctx && storeGet("org.avisos") !== "off"){ try { bip.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch {} } }, { once: true });
+renderBtnAvisos();
 
 function fillParaSelect(){
   const sel = $("#para-enviar"), cur = sel.value;
